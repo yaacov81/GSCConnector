@@ -1,0 +1,20 @@
+# Credentials - never commit these
+*.json
+!tests/fixtures/*.json
+credentials/
+token.json
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Exports
+exports/
+*.csv
