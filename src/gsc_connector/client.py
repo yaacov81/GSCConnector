@@ -37,6 +37,9 @@ OPERATORS = (
 )
 AGGREGATION_TYPES = ("auto", "byPage", "byProperty", "byNewsShowcasePanel")
 DATA_STATES = ("final", "all", "hourly_all")
+# "OVERALL" is all search performance (it includes generative AI features);
+# "GENERATIVE_AI" is performance in generative AI features only.
+SCOPES = ("OVERALL", "GENERATIVE_AI")
 METRICS = ("clicks", "impressions", "ctr", "position")
 
 RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -182,6 +185,7 @@ class SearchConsoleClient:
         filters: Iterable[DimensionFilter] = (),
         aggregation_type: Optional[str] = None,
         data_state: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         dims = list(dimensions)
         for d in dims:
@@ -195,6 +199,8 @@ class SearchConsoleClient:
             )
         if data_state is not None and data_state not in DATA_STATES:
             raise ValueError(f"Unknown data state {data_state!r}. Use one of: {', '.join(DATA_STATES)}")
+        if scope is not None and scope not in SCOPES:
+            raise ValueError(f"Unknown scope {scope!r}. Use one of: {', '.join(SCOPES)}")
 
         start, end = _iso(start_date), _iso(end_date)
         if start > end:
@@ -215,6 +221,8 @@ class SearchConsoleClient:
             body["aggregationType"] = aggregation_type
         if data_state:
             body["dataState"] = data_state
+        if scope:
+            body["scope"] = scope
         return body
 
     def query_pages(
@@ -259,6 +267,7 @@ class SearchConsoleClient:
         filters: Iterable[DimensionFilter] = (),
         aggregation_type: Optional[str] = None,
         data_state: Optional[str] = None,
+        scope: Optional[str] = None,
         row_limit: Optional[int] = None,
         page_size: int = MAX_PAGE_SIZE,
     ) -> Iterator[Dict[str, Any]]:
@@ -277,6 +286,7 @@ class SearchConsoleClient:
             filters=filters,
             aggregation_type=aggregation_type,
             data_state=data_state,
+            scope=scope,
         )
         for rows in self.query_pages(site_url, body, row_limit=row_limit, page_size=page_size):
             for row in rows:

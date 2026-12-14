@@ -286,3 +286,15 @@ def test_write_csv_and_jsonl():
     assert json.loads(buf.getvalue().splitlines()[1]) == {
         "query": "q1", "clicks": 1, "impressions": 10, "ctr": 0.1, "position": 1.5
     }
+
+
+def test_query_sends_scope():
+    client, session, _ = make_client([FakeResponse(200, {"rows": rows(2)})])
+    list(client.query("sc-domain:example.com", "2026-11-01", "2026-11-30", ["query"], scope="GENERATIVE_AI"))
+    assert session.calls[0][2]["json"]["scope"] == "GENERATIVE_AI"
+
+
+def test_unknown_scope_rejected():
+    client, _, _ = make_client([])
+    with pytest.raises(ValueError, match="scope"):
+        client.build_query_body("2026-11-01", "2026-11-30", scope="AI")

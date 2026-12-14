@@ -13,6 +13,7 @@ library or from the command line.
 | List submitted sitemaps | `sitemaps.list` | `client.list_sitemaps(site)` | `gsc sitemaps SITE` |
 | Search performance data | `searchanalytics.query` | `client.query(...)` | `gsc query SITE ...` |
 | URL index status | `urlInspection.index.inspect` | `client.inspect_url(site, url)` | `gsc inspect SITE URL` |
+| Search vs Gen AI dashboard | `searchanalytics.query` | `gsc_connector.dashboard` | `gsc dashboard` |
 
 The connector is read-only. It handles paging (25,000 rows per request) and retries
 rate-limit (429) and server (5xx) errors, waiting longer after each try.
@@ -102,6 +103,46 @@ Run `gsc sites` to see the exact names.
 - Dimensions: `query`, `page`, `country`, `device`, `date`, `searchAppearance`, `hour`
 - Operators: `equals`, `notEquals`, `contains`, `notContains`, `includingRegex`, `excludingRegex`
 - Countries use 3-letter ISO codes in lowercase (`usa`, `gbr`), and devices are `DESKTOP`, `MOBILE`, `TABLET`.
+
+## Dashboard
+
+A local web dashboard that compares **Search** and **Gen AI** performance:
+
+```bash
+gsc dashboard            # opens http://127.0.0.1:8050/ in your browser
+gsc dashboard --port 9000 --no-open
+```
+
+It uses the same login as the other commands (service account or OAuth) and only listens on
+your own machine. What it shows:
+
+- **Sites:** pick one or more properties from the list your login can see. Several sites are
+  added together (clicks and impressions summed, CTR = clicks / impressions, average position
+  weighted by impressions). If you pick two properties that cover the same pages, such as
+  `sc-domain:example.com` and `https://www.example.com/`, those numbers are counted twice.
+- **Search vs Gen AI:** "Search" is the API's `OVERALL` scope (all Google Search results,
+  which already includes Gen AI features). "Gen AI" is the `GENERATIVE_AI` scope (generative AI
+  features only).
+- **Week on week:** last 7 days vs the 7 days before. **Month on month:** last 28 days vs the
+  28 days before. Both end on the latest date with final data. CTR change is shown in
+  percentage points, and position change in places (lower is better).
+- **Line charts** of daily impressions or clicks, for all selected sites or one line per site.
+  Days with no data are left as gaps, not drawn as zero.
+- **Top 10 queries by impressions** for the last 28 days, with the change vs the 28 days before.
+- **Query filters**, with editable pre-filled regexes (RE2, as Search Console uses):
+  - Question queries: `(?i)^(who|what|when|where|why|how|which|is|are|can|do|does|...)\b|\?`
+    (starts with a question word, or contains a question mark)
+  - Longer than 6 words: `^\S+(\s+\S+){6,}`
+
+  Turn both on and a query must match both. Google leaves out rare queries for privacy, so
+  totals with a query filter on are lower than the unfiltered site totals.
+
+Results are kept for 15 minutes, so clicking Apply again with the same settings doesn't
+re-query Google. The `--scope` option on `gsc query` gives you the same Gen AI split as a CSV:
+
+```bash
+gsc query sc-domain:example.com --scope GENERATIVE_AI -o genai_queries.csv
+```
 
 ## Python
 

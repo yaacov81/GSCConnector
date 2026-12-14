@@ -13,6 +13,7 @@ from .client import (
     AGGREGATION_TYPES,
     DATA_STATES,
     DIMENSIONS,
+    SCOPES,
     SEARCH_TYPES,
     DimensionFilter,
     GSCError,
@@ -85,9 +86,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--aggregation", choices=AGGREGATION_TYPES)
     p.add_argument("--data-state", choices=DATA_STATES, help="'all' includes fresh, not-yet-final data")
+    p.add_argument(
+        "--scope",
+        choices=SCOPES,
+        help="OVERALL (default, includes generative AI) or GENERATIVE_AI (generative AI features only)",
+    )
     p.add_argument("--limit", type=int, help="Stop after this many rows")
     p.add_argument("--format", choices=("csv", "jsonl"), default="csv")
     p.add_argument("--out", "-o", help="Output file (default: stdout)")
+    _add_auth_args(p)
+
+    p = sub.add_parser("dashboard", help="Open a local web dashboard (Search vs Gen AI)")
+    p.add_argument("--port", type=int, default=8050, help="Port to listen on (default 8050)")
+    p.add_argument("--no-open", action="store_true", help="Don't open the dashboard in a browser")
     _add_auth_args(p)
 
     p = sub.add_parser("inspect", help="Check the index status of a URL")
@@ -111,6 +122,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.command == "sitemaps":
             print(json.dumps(client.list_sitemaps(args.site), indent=2))
 
+        elif args.command == "dashboard":
+            from .dashboard.server import serve
+
+            serve(client, port=args.port, open_browser=not args.no_open)
+
         elif args.command == "inspect":
             print(json.dumps(client.inspect_url(args.site, args.url, args.language), indent=2))
 
@@ -130,6 +146,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 filters=filters,
                 aggregation_type=args.aggregation,
                 data_state=args.data_state,
+                scope=args.scope,
                 row_limit=args.limit,
             )
             with _output(args.out) as out:
