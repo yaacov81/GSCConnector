@@ -34,7 +34,8 @@ def _python_regex(expr):
 class FakeGSC:
     """Answers searchAnalytics/query from a fixed table of rows.
 
-    Rows: (site, scope, date, query, clicks, impressions, position).
+    Rows: (site, scope, date, query, clicks, impressions, position[, page]).
+    Without a page, the row's page is "https://<site host>/<query with dashes>".
     """
 
     # Like the real API: GENERATIVE_AI can't be grouped by query.
@@ -61,14 +62,20 @@ class FakeGSC:
             if (scope, d) in self.refuse:
                 msg = self.refuse[(scope, d)]
                 return FakeResponse(400, {"error": {"code": 400, "message": msg}})
-        tests = [_python_regex(f["expression"]) for g in body.get("dimensionFilterGroups", []) for f in g["filters"]]
+        tests = [
+            (f["dimension"], _python_regex(f["expression"]))
+            for g in body.get("dimensionFilterGroups", []) for f in g["filters"]
+        ]
         groups = {}
-        for (s, sc, d, q, c, i, p) in self.rows:
+        for row in self.rows:
+            s, sc, d, q, c, i, p = row[:7]
+            page = row[7] if len(row) > 7 else f"https://{s.split(':')[-1]}/{q.replace(' ', '-')}"
             if s != site or sc != scope or not (start <= d <= end):
                 continue
-            if not all(t.search(q) for t in tests):
+            values = {"date": d, "query": q, "page": page}
+            if not all(t.search(values[dim]) for dim, t in tests):
                 continue
-            key = tuple({"date": d, "query": q}[x] for x in dims)
+            key = tuple(values[x] for x in dims)
             g = groups.setdefault(key, [0, 0, 0.0])
             g[0] += c
             g[1] += i
@@ -82,8 +89,9 @@ class FakeGSC:
         return FakeResponse(200, {"rows": out[start_row:start_row + limit]} if out else {})
 
 
-def daily_rows(site, scope, query, clicks, imps, pos, days=70, last=LAST):
-    return [(site, scope, (last - timedelta(days=n)).isoformat(), query, clicks, imps, pos) for n in range(days)]
+def daily_rows(site, scope, query, clicks, imps, pos, days=70, last=LAST, page=None):
+    extra = (page,) if page else ()
+    return [(site, scope, (last - timedelta(days=n)).isoformat(), query, clicks, imps, pos) + extra for n in range(days)]
 
 
 def run(rows, refuse=None, **kw):
@@ -196,8 +204,8 @@ def test_multiple_sites_are_summed_with_weighted_position():
     assert s["by_site"]["sc-domain:a.com"]["impressions"][-1] == 100
     assert s["by_site"]["sc-domain:b.com"]["impressions"][-1] == 300
     assert s["total"]["impressions"][-1] == 400
-    top = out["scopes"]["overall"]["top_queries"]["rows"]
-    assert top[0]["query"] == "shoes"
+    top = out["scopes"]["overall"]["top"]["by"]["impressions"]
+    assert top[0]["key"] == "shoes"
     assert top[0]["impressions"] == 400 * 28
 
 
@@ -210,13 +218,13 @@ def test_top_queries_ranked_by_impressions_with_prior_period():
     # "query 11" doubled its impressions in the last 28 days.
     rows += daily_rows("sc-domain:a.com", "OVERALL", "query 11", 0, 120, 5.0, days=28)
     out, _ = run(rows, chart_days=28)
-    top = out["scopes"]["overall"]["top_queries"]["rows"]
+    top = out["scopes"]["overall"]["top"]["by"]["impressions"]
     assert len(top) == 10
-    assert [r["query"] for r in top][:3] == ["query 11", "query 10", "query 9"]
+    assert [r["key"] for r in top][:3] == ["query 11", "query 10", "query 9"]
     assert top[0]["impressions"] == 240 * 28
     assert top[0]["prev_impressions"] == 120 * 28
     assert top[0]["impressions_pct"] == 100
-    assert out["scopes"]["overall"]["top_queries"]["distinct_queries"] == 12
+    assert out["scopes"]["overall"]["top"]["distinct"] == 12
 
 
 def test_filters_are_sent_and_applied():
@@ -224,25 +232,76 @@ def test_filters_are_sent_and_applied():
     rows += daily_rows("sc-domain:a.com", "OVERALL", "how to bake", 5, 50, 2.0)
     rows += daily_rows("sc-domain:a.com", "OVERALL", "kitchen taps", 9, 90, 2.0)
     out, fake = run(rows, chart_days=28, question_regex=QUESTION_REGEX, long_query_regex=LONG_QUERY_REGEX)
-    top = out["scopes"]["overall"]["top_queries"]["rows"]
-    assert [r["query"] for r in top] == ["how do i fix a leaking kitchen tap fast"]
+    top = out["scopes"]["overall"]["top"]["by"]["impressions"]
+    assert [r["key"] for r in top] == ["how do i fix a leaking kitchen tap fast"]
     assert out["scopes"]["overall"]["kpis"]["wow"]["cur"]["clicks"] == 7
     body = next(b for _, _, b in fake.calls if b)
     exprs = [f["expression"] for f in body["dimensionFilterGroups"][0]["filters"]]
     assert exprs == [QUESTION_REGEX, LONG_QUERY_REGEX]
 
 
-def test_gen_ai_top_queries_unavailable_but_rest_works():
+def test_top_ranked_by_clicks_is_its_own_top_10():
+    rows = []
+    for i in range(12):
+        # Impressions rise with i, clicks fall with i.
+        rows += daily_rows("sc-domain:a.com", "OVERALL", f"query {i}", 12 - i, 10 * (i + 1), 5.0)
+    out, _ = run(rows, chart_days=28)
+    top = out["scopes"]["overall"]["top"]
+    by_imp = [r["key"] for r in top["by"]["impressions"]]
+    by_clk = [r["key"] for r in top["by"]["clicks"]]
+    assert by_imp == [f"query {i}" for i in range(11, 1, -1)]
+    assert by_clk == [f"query {i}" for i in range(10)]
+    # Rows ranked only by clicks still get prior-period numbers for both metrics.
+    q0 = top["by"]["clicks"][0]
+    assert q0["clicks"] == 12 * 28 and q0["prev_clicks"] == 12 * 28
+    assert q0["clicks_pct"] == 0 and q0["impressions_pct"] == 0
+
+
+def test_gen_ai_table_lists_pages():
+    rows = daily_rows("sc-domain:a.com", "OVERALL", "shoes", 10, 100, 2.0)
+    rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "shoes", 1, 10, 2.0, page="https://a.com/shoes")
+    rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "boots", 3, 5, 2.0, page="https://a.com/boots")
+    rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "red boots", 1, 5, 2.0, page="https://a.com/boots")
+    # The boots page doubled its clicks in the last 28 days.
+    rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "boots", 4, 0, 2.0, days=28, page="https://a.com/boots")
+    out, fake = run(rows, chart_days=28)
+    gen = out["scopes"]["generative_ai"]
+    assert gen["top"]["dimension"] == "page"
+    assert gen["top"]["unavailable"] is None
+    assert [r["key"] for r in gen["top"]["by"]["impressions"]] == ["https://a.com/boots", "https://a.com/shoes"]
+    assert [r["key"] for r in gen["top"]["by"]["clicks"]] == ["https://a.com/boots", "https://a.com/shoes"]
+    boots = gen["top"]["by"]["clicks"][0]
+    assert boots["clicks"] == 8 * 28 and boots["prev_clicks"] == 4 * 28 and boots["clicks_pct"] == 100
+    assert boots["impressions"] == 10 * 28 and boots["impressions_pct"] == 0
+    assert gen["top"]["distinct"] == 2
+    # Gen AI is never grouped by query; Search still is.
+    gen_dims = {tuple(b.get("dimensions", [])) for _, _, b in fake.calls if b and b.get("scope") == "GENERATIVE_AI"}
+    assert ("query",) not in gen_dims and ("page",) in gen_dims
+    assert out["scopes"]["overall"]["top"]["dimension"] == "query"
+    assert out["scopes"]["overall"]["top"]["by"]["impressions"][0]["key"] == "shoes"
+
+
+def test_gen_ai_pages_refused_but_rest_works():
     rows = daily_rows("sc-domain:a.com", "OVERALL", "shoes", 10, 100, 2.0)
     rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "shoes", 1, 10, 2.0)
-    out, _ = run(rows, chart_days=28)
+    out, _ = run(rows, refuse={("GENERATIVE_AI", "page"): "cannot be grouped by PAGE"}, chart_days=28)
     gen = out["scopes"]["generative_ai"]
     assert gen["kpis"]["wow"]["cur"]["impressions"] == 70
-    assert gen["top_queries"]["rows"] == []
-    assert "cannot be grouped by QUERY" in gen["top_queries"]["unavailable"]
+    assert gen["top"]["by"]["impressions"] == []
+    assert "cannot be grouped by PAGE" in gen["top"]["unavailable"]
     overall = out["scopes"]["overall"]
-    assert overall["top_queries"]["unavailable"] is None
-    assert overall["top_queries"]["rows"][0]["query"] == "shoes"
+    assert overall["top"]["unavailable"] is None
+    assert overall["top"]["by"]["impressions"][0]["key"] == "shoes"
+
+
+def test_exact_regex_chunks_stay_under_limit():
+    from gsc_connector.dashboard.data import _exact_regex_chunks
+    values = [f"https://example.com/a-fairly-long-path/{i}" for i in range(20)]
+    chunks = _exact_regex_chunks(values, max_chars=300)
+    assert len(chunks) > 1
+    assert all(len(c) <= 300 for c in chunks)
+    covered = [v for v in values if any(_python_regex(c).search(v) for c in chunks)]
+    assert covered == values
 
 
 def test_gen_ai_refused_entirely_keeps_search():
