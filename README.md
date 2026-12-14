@@ -129,6 +129,9 @@ your own machine. What it shows:
 - **Line charts** of daily impressions or clicks, for all selected sites or one line per site.
   Days with no data are left as gaps, not drawn as zero.
 - **Top 10 queries by impressions** for the last 28 days, with the change vs the 28 days before.
+  Search only: Google refuses to group `GENERATIVE_AI` data by query, so the Gen AI panel shows
+  Google's message there instead. If Google refuses a Gen AI request in some other way (for
+  example with a filter on), only the Gen AI panel shows the message; Search still loads.
 - **Query filters**, with editable pre-filled regexes (RE2, as Search Console uses):
   - Question queries: `(?i)^(who|what|when|where|why|how|which|is|are|can|do|does|...)\b|\?`
     (starts with a question word, or contains a question mark)

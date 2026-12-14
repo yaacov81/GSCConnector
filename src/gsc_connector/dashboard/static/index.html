@@ -367,6 +367,13 @@
     const el = $("panelTpl").content.firstElementChild.cloneNode(true);
     el.querySelector(".p-title").textContent = s.label;
     el.querySelector(".p-desc").textContent = SCOPE_DESC[key] || "";
+    if (s.error) {
+      // Google refused this view (for example with these filters): show why, keep the other panel.
+      [...el.children].slice(1).forEach((c) => c.remove());
+      el.insertAdjacentHTML("beforeend", `<p class="empty">${esc(s.error)}</p>`);
+      $("panels").appendChild(el);
+      return;
+    }
     const { wow, mom } = s.kpis;
     el.querySelector(".r-w").textContent = fmtRange(wow.cur.start, wow.cur.end);
     el.querySelector(".r-wp").textContent = fmtRange(wow.prev.start, wow.prev.end);
@@ -409,6 +416,14 @@
     // Top queries
     const tq = s.top_queries;
     el.querySelector(".tq-range").textContent = `· ${fmtRange(tq.start, tq.end)}`;
+    if (tq.unavailable) {
+      el.querySelector(".top").remove();
+      el.querySelector(".tq-note").textContent = tq.unavailable;
+      el.querySelector(".tq-note").style.fontSize = "13px";
+      $("panels").appendChild(el);
+      drawChart(key, el, s);
+      return;
+    }
     el.querySelector(".top tbody").innerHTML = tq.rows.length ? tq.rows.map((r, i) => `<tr>
       <td>${i + 1}</td><td class="q">${esc(r.query)}</td>
       <td class="num">${fmtInt(r.impressions)}</td>

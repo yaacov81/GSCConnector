@@ -37,8 +37,12 @@ class FakeGSC:
     Rows: (site, scope, date, query, clicks, impressions, position).
     """
 
-    def __init__(self, rows, sites=("sc-domain:a.com", "sc-domain:b.com")):
+    # Like the real API: GENERATIVE_AI can't be grouped by query.
+    REFUSE = {("GENERATIVE_AI", "query"): "Request for scope GENERATIVE_AI cannot be grouped by QUERY"}
+
+    def __init__(self, rows, sites=("sc-domain:a.com", "sc-domain:b.com"), refuse=None):
         self.rows = rows
+        self.refuse = self.REFUSE if refuse is None else refuse
         self.sites = sites
         self.calls = []
         self.lock = threading.Lock()
@@ -53,6 +57,10 @@ class FakeGSC:
         scope = body.get("scope", "OVERALL")
         start, end = body["startDate"], body["endDate"]
         dims = body.get("dimensions", [])
+        for d in dims + (["filter"] if body.get("dimensionFilterGroups") else []):
+            if (scope, d) in self.refuse:
+                msg = self.refuse[(scope, d)]
+                return FakeResponse(400, {"error": {"code": 400, "message": msg}})
         tests = [_python_regex(f["expression"]) for g in body.get("dimensionFilterGroups", []) for f in g["filters"]]
         groups = {}
         for (s, sc, d, q, c, i, p) in self.rows:
@@ -78,8 +86,8 @@ def daily_rows(site, scope, query, clicks, imps, pos, days=70, last=LAST):
     return [(site, scope, (last - timedelta(days=n)).isoformat(), query, clicks, imps, pos) for n in range(days)]
 
 
-def run(rows, **kw):
-    fake = FakeGSC(rows)
+def run(rows, refuse=None, **kw):
+    fake = FakeGSC(rows, refuse=refuse)
     client = SearchConsoleClient(fake, sleep=lambda s: None)
     req = DashboardRequest(sites=kw.pop("sites", ["sc-domain:a.com"]), today=TODAY, workers=1, **kw)
     return build_dashboard(client, req), fake
@@ -222,6 +230,34 @@ def test_filters_are_sent_and_applied():
     body = next(b for _, _, b in fake.calls if b)
     exprs = [f["expression"] for f in body["dimensionFilterGroups"][0]["filters"]]
     assert exprs == [QUESTION_REGEX, LONG_QUERY_REGEX]
+
+
+def test_gen_ai_top_queries_unavailable_but_rest_works():
+    rows = daily_rows("sc-domain:a.com", "OVERALL", "shoes", 10, 100, 2.0)
+    rows += daily_rows("sc-domain:a.com", "GENERATIVE_AI", "shoes", 1, 10, 2.0)
+    out, _ = run(rows, chart_days=28)
+    gen = out["scopes"]["generative_ai"]
+    assert gen["kpis"]["wow"]["cur"]["impressions"] == 70
+    assert gen["top_queries"]["rows"] == []
+    assert "cannot be grouped by QUERY" in gen["top_queries"]["unavailable"]
+    overall = out["scopes"]["overall"]
+    assert overall["top_queries"]["unavailable"] is None
+    assert overall["top_queries"]["rows"][0]["query"] == "shoes"
+
+
+def test_gen_ai_refused_entirely_keeps_search():
+    rows = daily_rows("sc-domain:a.com", "OVERALL", "how to run", 10, 100, 2.0)
+    refuse = {("GENERATIVE_AI", "filter"): "Filters not supported", ("GENERATIVE_AI", "query"): "no"}
+    out, _ = run(rows, refuse=refuse, chart_days=28, question_regex=QUESTION_REGEX)
+    assert out["scopes"]["generative_ai"]["error"] == "Google refused this request: Filters not supported"
+    assert out["scopes"]["overall"]["kpis"]["wow"]["cur"]["clicks"] == 70
+
+
+def test_search_refusal_still_fails_the_page():
+    from gsc_connector.client import GSCError
+    rows = daily_rows("sc-domain:a.com", "OVERALL", "shoes", 10, 100, 2.0)
+    with pytest.raises(GSCError):
+        run(rows, refuse={("OVERALL", "date"): "nope"}, chart_days=28)
 
 
 def test_no_data_is_a_clear_error():
